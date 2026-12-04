@@ -96,7 +96,7 @@ const cacheFirstBlock = `  // An active offline build serves one coherent versio
 `;
 const cacheVersionPlaceholder = '__OFFLINE_SHELL_VERSION__';
 const offlineWorkerTemplate = worker
-  .replace("const CACHE_NAME = 'burmese-study-v21';", `const CACHE_NAME = '${cacheVersionPlaceholder}';`)
+  .replace("const CACHE_NAME = 'burmese-study-v22';", `const CACHE_NAME = '${cacheVersionPlaceholder}';`)
   .replace("const APP_CACHE_PREFIX = 'burmese-study-v';", "const APP_CACHE_PREFIX = 'burmese-study-offline-v';")
   .replace("const AUDIO_CACHE = 'burmese-audio-v1';",
     `const AUDIO_CACHE = '${offlineAudioCache}';\nconst LEGACY_AUDIO_CACHE = '${previousOfflineAudioCache}';`)

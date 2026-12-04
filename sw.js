@@ -1,6 +1,6 @@
 // Burmese Study app shell. This worker lives alongside index.html, including
 // when the site is deployed under GitHub Pages' /<repository>/ path.
-const CACHE_NAME = 'burmese-study-v21';
+const CACHE_NAME = 'burmese-study-v22';
 const APP_CACHE_PREFIX = 'burmese-study-v';
 const AUDIO_CACHE = 'burmese-audio-v1'; // Keep downloaded audio on app updates.
 
@@ -9,7 +9,7 @@ const AUDIO_CACHE = 'burmese-audio-v1'; // Keep downloaded audio on app updates.
 const APP_ASSETS = [
   './', 'index.html', 'css/styles.css', 'icons/apple-touch-icon.png', 'icons/icon-192.png',
   'js/app.js', 'js/navigation.js', 'js/study.js', 'js/quiz.js', 'js/srs.js',
-  'js/more.js', 'js/modal.js', 'js/supabase.js', 'js/dialogues.js',
+  'js/more.js', 'js/modal.js', 'js/supabase.js', 'js/verified-rest.mjs', 'js/technical-session.mjs', 'js/session-presentation.mjs', 'js/dialogues.js',
   'js/hubexplorer.js', 'js/stats.js', 'js/writing.js', 'js/data-backup.js',
   'js/sentences.js', 'js/settings.js', 'js/account-ui.js', 'js/course.js',
   'js/data/course.js', 'js/home.js', 'js/songs.js', 'js/song-vocabulary.js',

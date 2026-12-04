@@ -4,3 +4,5 @@
 /audio/app/m/
 /audio/app/f/
 dist-offline/
+
+node_modules/

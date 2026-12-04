@@ -39,7 +39,7 @@ test('UI-5 preserves Study and SRS grading while making rating actions readable'
   assert.match(study, /const RATING_ORDER = \[0, 1, 2, 3, 6, 4, 5\]/);
   assert.match(study, /data-rating="\$\{i\}" aria-label="\$\{r\.label\}"/);
   assert.match(study, /class="study-rating-label">\$\{r\.label\}/);
-  assert.match(study, /db\.upsertUserState\(word\.id, r\)/);
+  assert.match(study, /db\.recordRating\(word\.id, r,/);
   assert.match(srs, /SRS_RESPONSES\.map/);
   assert.match(srs, /class="srs-response-grid"/);
   assert.match(srs, /advanceSongReview\(this\.storage/);

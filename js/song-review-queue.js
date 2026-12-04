@@ -68,12 +68,16 @@ export function mergeSongReviewRecords(first, second) {
 }
 
 // Prevent one Google account's device records from uploading to another account.
-// The first sign-in claims existing guest records; later account switches isolate them.
+// Unowned legacy records remain on-device until ownership is explicitly resolved.
 export function switchSongReviewAccount(storage, userId) {
   if (!validId(userId)) return false;
   try {
     const previous = storage.getItem(SONG_REVIEW_ACCOUNT_KEY);
     if (previous === String(userId)) return true;
+    if (!previous) {
+      const legacy = storage.getItem(SONG_REVIEW_STORAGE_KEY);
+      if (legacy && (!Array.isArray(JSON.parse(legacy)) || JSON.parse(legacy).length)) return false;
+    }
     if (previous) {
       const backupKey = `${SONG_REVIEW_STORAGE_KEY}:account:${previous}`;
       storage.setItem(backupKey, JSON.stringify(readAllSongReviewQueue(storage)));

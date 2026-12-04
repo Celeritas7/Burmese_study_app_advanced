@@ -526,9 +526,10 @@ export class StudyTab {
 
         // Log to Supabase
         try {
-          await db.logProgress({ type: 'rating', wordId: word.id, result: RATINGS[r].label });
-          await db.upsertUserState(word.id, r);
-        } catch { /* offline, skip */ }
+          await db.recordRating(word.id, r, { type: 'rating', wordId: word.id, result: RATINGS[r].label });
+        } catch {
+          if (!isOfflineEdition) alert('This rating is not confirmed online. Your selection is retained in this tab; check saved progress before trying again.');
+        }
       });
     });
 

@@ -73,8 +73,8 @@
 <div class="sub">Review toDev() output · Mark ✓ correct or ✗ needs fix · Export results</div>
 
 <div class="setup" id="setup">
-  <label>Supabase Anon Key</label>
-  <input type="password" id="sb-key" placeholder="Paste your anon key..." />
+  <p>Sign in through the main app, then load the review data here.</p>
+  <a href="./">Open Account &amp; sync in the app</a>
   <button onclick="loadData()">Load Data →</button>
 </div>
 
@@ -103,13 +103,13 @@
   <div id="table-container"></div>
 </div>
 
-<div id="status">Enter your Supabase key above to load data.</div>
+<div id="status">Use your approved signed-in account to load data.</div>
 
 <script type="module">
 import { toDev, breakSyllables } from 'https://celeritas7.github.io/language-utils/burmese.js';
 
-const SUPABASE_URL = 'https://ulgrfumbwjovbjzjiems.supabase.co';
-let KEY = '';
+import { db, SUPABASE_ANON_KEY } from './js/supabase.js';
+let authReady;
 let allWords = [];
 let allSentences = [];
 let currentTab = 'words';
@@ -193,20 +193,25 @@ window.setFilter = function(status) {
 };
 
 window.loadData = async function() {
-  KEY = document.getElementById('sb-key').value.trim();
-  if (!KEY) return;
-  // Save so we don't ask again
-  localStorage.setItem('burmese_app_supabase_key', KEY);
-  const headers = { 'apikey': KEY, 'Authorization': `Bearer ${KEY}` };
-  document.getElementById('status').textContent = 'Loading words...';
-
+  document.getElementById('status').textContent = 'Checking account...';
   try {
-    const wRes = await fetch(`${SUPABASE_URL}/rest/v1/burmese_app_words?select=id,burmese_word,english_meaning,source,is_loanword&order=id&limit=1000`, { headers });
-    allWords = await wRes.json();
-
-    document.getElementById('status').textContent = 'Loading sentences...';
-    const sRes = await fetch(`${SUPABASE_URL}/rest/v1/burmese_app_sentences?select=id,burmese_text,english_text,category&order=id&limit=500`, { headers });
-    allSentences = await sRes.json();
+    if (!authReady) authReady = import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.0/+esm').then(({ createClient }) => {
+      const client = createClient(db.url, SUPABASE_ANON_KEY);
+      db.useAuthClient(client);
+      db.subscribeSession(() => {
+        allWords=[];allSentences=[];
+        document.getElementById('main').style.display='none';
+        document.getElementById('setup').style.display='block';
+        document.getElementById('status').textContent='Account changed. Recheck before loading data.';
+      });
+    }).catch(error => { authReady=null; throw error; });
+    await authReady;
+    const lease = await db.resumeSession();
+    try {
+      const words = await db.query('burmese_app_words', { select: 'id,burmese_word,english_meaning,source,is_loanword', order: 'id', limit: 1000, lease });
+      const sentences = await db.query('burmese_app_sentences', { select: 'id,burmese_text,english_text,category', order: 'id', limit: 500, lease });
+      await db.verified.assert(lease);allWords=words;allSentences=sentences;
+    } finally { db.verified.release(lease); }
 
     for (const w of allWords) {
       w.devanagari = toDev(w.burmese_word, w.is_loanword || false);
@@ -413,13 +418,7 @@ window.exportCSV = function(type) {
   URL.revokeObjectURL(url);
 };
 
-// ─── AUTO-LOAD ───
-// Check if key already saved from main app
-const savedKey = localStorage.getItem('burmese_app_supabase_key');
-if (savedKey) {
-  document.getElementById('sb-key').value = savedKey;
-  loadData(); // auto-load immediately
-}
+// Explicit load only. Existing review marks and old keys remain untouched.
 </script>
 </body>
 </html>

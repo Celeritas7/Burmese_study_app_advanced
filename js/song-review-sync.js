@@ -1,6 +1,7 @@
 // Phase 4D: optional private sync for Song & Chants reviews only.
-// The Study and regular SRS REST client remains unchanged and anonymous.
-import { mergeSongReviewRecords, readAllSongReviewQueue, replaceSongReviewQueue,
+// OL-3C candidate: share this Auth client with the verified Study REST adapter.
+import { createVerifiedTechnicalClient, observeVerifiedUser } from './technical-session.mjs';
+import { SONG_REVIEW_ACCOUNT_KEY, mergeSongReviewRecords, readAllSongReviewQueue, replaceSongReviewQueue,
   switchSongReviewAccount } from './song-review-queue.js';
 
 export const SONG_REVIEW_TABLE = 'burmese_app_song_review_state';
@@ -27,7 +28,12 @@ function expectData(result, action) {
 // Dependency-injected to test failures, concurrent local edits and safe merging.
 export async function syncSongReviewData(client, storage, userId, isCurrent = () => true) {
   if (!userId) throw new Error('Sign in before syncing reviews');
-  const checkAccount = () => { if (!isCurrent()) throw new Error('Account changed during sync'); };
+  if (storage.getItem(SONG_REVIEW_ACCOUNT_KEY) !== userId)
+    throw new Error('The local review owner is unconfirmed. Reviews stay on this device.');
+  const checkAccount = () => {
+    if (!isCurrent() || storage.getItem(SONG_REVIEW_ACCOUNT_KEY) !== userId)
+      throw new Error('Account changed during sync');
+  };
   const readRemote = async () => expectData(await client.from(SONG_REVIEW_TABLE)
     .select('word_id,song_id,due_at,mastery_level,attempts,removed,updated_at')
     .eq('user_id', userId), 'Download song reviews').map(fromCloudRecord);
@@ -111,22 +117,23 @@ export class SongReviewCloudSync {
         const { createClient } = await this.sdkLoader();
         const { db, SUPABASE_ANON_KEY } = await import('./supabase.js');
         // Always use the public anon key, never a legacy custom REST key.
-        this.client = createClient(db.url, SUPABASE_ANON_KEY, {
-          auth: { persistSession: true, autoRefreshToken: true,
-            detectSessionInUrl: true, flowType: 'pkce' }
+        const verified = createVerifiedTechnicalClient(createClient, db.url, SUPABASE_ANON_KEY, {
+          auth: { detectSessionInUrl: true, flowType: 'pkce' }
         });
-        this.client.auth.onAuthStateChange((event, session) => {
-          this.handleSession(session);
-          if (session?.user && ['SIGNED_IN', 'INITIAL_SESSION', 'TOKEN_REFRESHED'].includes(event)) {
-            // Do not await Supabase calls inside an auth callback (auth lock).
-            Promise.resolve().then(() => this.sync().catch(() => {}));
-          }
+        this.client = verified.client;
+        this.technicalSession = verified.gate;
+        db.useAuthClient(this.client, globalThis.fetch, this.technicalSession);
+        this.db = db;
+        this.observer = observeVerifiedUser(this.technicalSession, next => {
+          this.handleSession(null);
+          if (!next) return;
+          // This callback is outside the SDK Auth lock. Reopen only for the
+          // verified owner of this tab; another account needs a fresh tab.
+          this.acceptVerifiedUser(next).catch(err => {
+            this.status = 'error'; this.message = err.message; this.emit();
+          });
         });
-        const { data, error } = await this.client.auth.getSession();
-        if (error) throw error;
-        this.handleSession(data.session);
-        if (this.user) await this.sync();
-        else if (this.status !== 'error') { this.status = 'local'; this.emit(); }
+        await this.observer.ready;
       } catch (err) {
         this.status = 'error';
         this.message = `Online sync unavailable: ${err.message}`;
@@ -137,23 +144,37 @@ export class SongReviewCloudSync {
     return this.starting;
   }
 
+  async acceptVerifiedUser(next) {
+    const lease = await this.db.resumeSession();
+    try {
+      if (lease.uid !== next.id) throw new Error('Account changed during verification');
+      await this.db.verified.assert(lease);
+      if (!this.handleSession({ user: next })) return;
+      for (const listener of this.db.sessionListeners) listener({ reason: 'VERIFIED', uid: lease.uid });
+      await this.sync();
+    } finally { this.db.verified.release(lease); }
+  }
+
   handleSession(session) {
     const next = session?.user || null;
     const changed = next?.id !== this.user?.id;
     if (changed && next && !switchSongReviewAccount(this.storage, next.id)) {
       this.status = 'error';
-      this.message = 'Cannot separate local reviews for this account. Check device storage.';
+      this.user = null;
+      this.message = 'Local review ownership is unconfirmed. Existing reviews remain on this device and will not upload automatically.';
       this.emit();
-      return;
+      return false;
     }
     this.user = next;
     if (!next) { this.status = 'local'; this.message = ''; }
     this.emit(changed && !!next);
+    return true;
   }
 
   async signInGoogle() {
     await this.initialize();
     if (!this.client) throw new Error(this.message || 'Authentication is unavailable');
+    this.technicalSession?.resume();
     const redirectTo = new URL('./', window.location.href).href;
     const { error } = await this.client.auth.signInWithOAuth({
       provider: 'google', options: { redirectTo }
@@ -163,6 +184,11 @@ export class SongReviewCloudSync {
 
   async signOut() {
     if (!this.client) return;
+    this.technicalSession?.pause();
+    if (this.db) {
+      this.db.sessionHeld = true; this.db.connected = false; this.db.sessionEpoch++;
+      for (const listener of this.db.sessionListeners) listener({ reason: 'SIGN_OUT_PENDING', uid: null });
+    }
     const { error } = await this.client.auth.signOut({ scope: 'local' });
     if (error) throw error;
     this.handleSession(null);
@@ -178,14 +204,27 @@ export class SongReviewCloudSync {
       return null;
     }
     const userId = this.user.id;
+    const sessionEpoch = this.db?.sessionEpoch;
     this.syncUserId = userId;
     this.status = 'syncing';
     this.message = '';
     this.emit();
     this.inFlight = (async () => {
+      let lease, sdkLease;
       try {
-        const result = await syncSongReviewData(this.client, this.storage, userId,
-          () => this.user?.id === userId);
+        if (this.db) {
+          lease = await this.db.beginSession();
+          if (lease.uid !== userId) throw new Error('Account changed during sync');
+        }
+        if (this.technicalSession) {
+          sdkLease = await this.technicalSession.begin();
+          if (sdkLease.uid !== userId) throw new Error('Account changed during sync');
+        }
+        const scoped = sdkLease ? this.technicalSession.scope(sdkLease) : this.client;
+        const result = await syncSongReviewData(scoped, this.storage, userId,
+          () => this.user?.id === userId && this.db?.sessionEpoch === sessionEpoch);
+        if (lease) await this.db.verified.assert(lease);
+        if (sdkLease) await this.technicalSession.assert(sdkLease);
         if (this.user?.id === userId) {
           this.lastSynced = new Date().toISOString();
           this.status = 'synced';
@@ -197,7 +236,7 @@ export class SongReviewCloudSync {
         this.message = `Reviews remain on this device. ${err.message}`;
         this.emit();
         throw err;
-      }
+      } finally { if (lease) this.db.verified.release(lease); if (sdkLease) this.technicalSession.release(sdkLease); }
     })();
     try {
       const result = await this.inFlight;

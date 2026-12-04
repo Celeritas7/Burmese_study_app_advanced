@@ -419,11 +419,11 @@ export class Quiz {
         if (isCorrect) this.score++;
         this.answers[this.currentIdx] = { selected: idx, correct: isCorrect, word: q.word };
 
+        const attempt = this.answers[this.currentIdx];
         // Log to Supabase
         try {
-          await db.logProgress({ type: 'quiz_mcq', wordId: q.word.id, result: isCorrect ? 'correct' : 'incorrect' });
-          await db.upsertUserState(q.word.id, isCorrect ? 1 : 5);
-        } catch (err) { console.error('Quiz save error:', err); }
+          await db.recordRating(q.word.id, isCorrect ? 1 : 5, { type: 'quiz_mcq', wordId: q.word.id, result: isCorrect ? 'correct' : 'incorrect' });
+        } catch (err) { attempt.onlineStatus = 'unconfirmed'; console.error('Quiz save error:', err); }
 
         this.render(container);
       });
@@ -440,10 +440,10 @@ export class Quiz {
         if (isCorrect) this.score++;
         this.answers[this.currentIdx] = { typed: this.typedAnswer, correct: isCorrect, word: q.word };
 
+        const attempt = this.answers[this.currentIdx];
         try {
-          await db.logProgress({ type: 'quiz_typing', wordId: q.word.id, result: isCorrect ? 'correct' : 'incorrect' });
-          await db.upsertUserState(q.word.id, isCorrect ? 1 : 5);
-        } catch (err) { console.error('Quiz save error:', err); }
+          await db.recordRating(q.word.id, isCorrect ? 1 : 5, { type: 'quiz_typing', wordId: q.word.id, result: isCorrect ? 'correct' : 'incorrect' });
+        } catch (err) { attempt.onlineStatus = 'unconfirmed'; console.error('Quiz save error:', err); }
 
         this.render(container);
       };
@@ -528,8 +528,7 @@ export class Quiz {
       this.score++;
       // Save correct match to Supabase
       try {
-        db.logProgress({ type: 'quiz_matching', wordId: leftId, result: 'correct' });
-        db.upsertUserState(leftId, 1);
+        db.recordRating(leftId, 1, { type: 'quiz_matching', wordId: leftId, result: 'correct' }).catch(() => { ms.onlineStatus = 'unconfirmed'; });
       } catch {}
     } else {
       ms.wrongLeft = ms.selectedLeft;
@@ -539,7 +538,7 @@ export class Quiz {
       ms.selectedRight = null;
       // Save wrong match to Supabase
       try {
-        db.logProgress({ type: 'quiz_matching', wordId: leftId, result: 'incorrect' });
+        db.logProgress({ type: 'quiz_matching', wordId: leftId, result: 'incorrect' }).catch(() => { ms.onlineStatus = 'unconfirmed'; });
       } catch {}
 
       // Flash wrong then clear

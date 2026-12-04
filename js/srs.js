@@ -1,5 +1,6 @@
 // ═══ SRS TAB ═══
 import { db } from './supabase.js';
+import { isOfflineEdition } from './edition.js';
 import { toDev, toPronunciation } from 'https://celeritas7.github.io/language-utils/burmese.js?v=8';
 import { getSettings } from './settings.js';
 import { sayBtn, autoPlay } from './app-audio.js?v=1';   // Phase 12
@@ -343,21 +344,21 @@ export class SRSTab {
 
         try {
           const state = this.stateMap[card.wordId];
-          // A song-only review must not adjust shared Supabase mastery or review dates.
-          if (state && card.srsDue !== false) {
-            await db.update('burmese_app_user_state', state.id, {
+          // A song-only review must not adjust the regular Study/SRS rows.
+          if (card.srsDue !== false) {
+            await db.recordSrsReview(state?.id ?? null, {
               mastery_level: newLevel,
-              correct_count: (state.correct_count || 0) + (isCorrect ? 1 : 0),
-              incorrect_count: (state.incorrect_count || 0) + (isCorrect ? 0 : 1),
-              streak: isCorrect ? (state.streak || 0) + 1 : 0,
+              correct_count: (state?.correct_count || 0) + (isCorrect ? 1 : 0),
+              incorrect_count: (state?.incorrect_count || 0) + (isCorrect ? 0 : 1),
+              streak: isCorrect ? (state?.streak || 0) + 1 : 0,
               next_review_at: nextReview,
               last_practiced_at: new Date().toISOString()
-            });
+            }, { type: 'srs_review', wordId: card.wordId, result: resp.label });
           }
-          if (card.srsDue !== false) {
-            await db.logProgress({ type: 'srs_review', wordId: card.wordId, result: resp.label });
-          }
-        } catch { /* offline */ }
+        } catch {
+          this.sessionResults[this.sessionResults.length - 1].onlineStatus = 'unconfirmed';
+          if (!isOfflineEdition) alert('This review is not confirmed online. The attempt remains in this tab; check saved progress before trying again.');
+        }
 
         this.currentIdx++;
         this.revealLevel = 0;
