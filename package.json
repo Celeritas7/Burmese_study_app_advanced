@@ -1,0 +1,12 @@
+{
+  "name": "burmese-study-ol3c-validation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "build:offline": "node scripts/build-offline.mjs"
+  },
+  "devDependencies": {
+    "@supabase/supabase-js": "2.57.0"
+  }
+}

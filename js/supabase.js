@@ -1,4 +1,5 @@
 // ═══ SUPABASE CLIENT ═══
+import { createVerifiedRest } from './verified-rest.mjs';
 import { isOfflineEdition } from './edition.js';
 import { downloadVocabularyPack, getDownloadedWords, getLocalUserState,
   logLocalProgress, saveLocalUserRating, updateLocalUserState } from './offline-vocabulary.js';
@@ -6,11 +7,18 @@ const SUPABASE_URL = 'https://ulgrfumbwjovbjzjiems.supabase.co';
 export const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVsZ3JmdW1id2pvdmJqemppZW1zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjczNzIyNjcsImV4cCI6MjA4Mjk0ODI2N30.ix5Vh4Y3GXNbQbzVtTD_WSko0L3cr5q_eCnTuDEMh7M';
 const STORAGE_KEY = 'burmese_supabase_key';
 
-class SupabaseClient {
+export class SupabaseClient {
   constructor() {
     this.url = SUPABASE_URL;
     this.key = localStorage.getItem(STORAGE_KEY) || SUPABASE_ANON_KEY;
     this.connected = false;
+    this.verified = null;
+    this.sessionEpoch = 0;
+    this.sessionOwner = null;
+    this.sessionHeld = false;
+    this.pendingWrites = new Map();
+    this.pendingListeners = new Set();
+    this.sessionListeners = new Set();
   }
 
   setKey(key) {
@@ -18,16 +26,90 @@ class SupabaseClient {
     localStorage.setItem(STORAGE_KEY, key);
   }
 
-  get headers() {
-    return {
-      'apikey': this.key,
-      'Authorization': `Bearer ${this.key}`,
-      'Content-Type': 'application/json',
-      'Prefer': 'return=representation'
-    };
+  holdSession(reason, uid = null) {
+    this.connected = false; this.sessionHeld = true; this.sessionEpoch++;
+    for (const listener of this.sessionListeners) { try { listener({ reason, uid }); } catch {} }
   }
 
-  async query(table, { select = '*', filters = [], order, limit, single = false } = {}) {
+  useAuthClient(client, fetchImpl = globalThis.fetch, technicalGate = null) {
+    if (isOfflineEdition) return;
+    this.verified?.close();
+    this.authClient = client;
+    this.technicalGate = technicalGate;
+    this.gateSubscription?.();
+    this.gateSubscription = technicalGate?.subscribe(({ event, uid }) => {
+      if (event !== 'INITIAL_SESSION' && (this.sessionOwner || event === 'LOCAL_HOLD')) this.holdSession(event, uid);
+    });
+    this.verified = createVerifiedRest({
+      projectRef: 'ulgrfumbwjovbjzjiems', publishableKey: SUPABASE_ANON_KEY,
+      createClient: () => client, fetchImpl,
+      resources: {
+        burmese_app_words: ['GET', 'PATCH'], burmese_app_categories: ['GET'],
+        burmese_app_consonants: ['GET'], burmese_app_anchor_words: ['GET'],
+        burmese_app_sentences: ['GET'], burmese_app_word_sentences: ['GET', 'POST', 'PATCH', 'DELETE'],
+        burmese_app_user_state: ['GET', 'POST', 'PATCH'], burmese_app_progress_events: ['GET', 'POST'],
+        speak_log: ['GET', 'POST']
+      },
+      onInvalidate: detail => this.holdSession(detail.reason, detail.uid)
+    });
+  }
+
+  subscribePending(listener) { this.pendingListeners.add(listener); return () => this.pendingListeners.delete(listener); }
+  notifyPending() { for (const listener of this.pendingListeners) { try { listener(this.pendingWrites.size); } catch {} } }
+
+  subscribeSession(listener) { this.sessionListeners.add(listener); return () => this.sessionListeners.delete(listener); }
+  async resumeSession() {
+    if (!this.verified) throw new Error('Open Account & sync to sign in first.');
+    let lease;
+    try {
+      lease = await this.verified.begin();
+      if (this.sessionOwner && this.sessionOwner !== lease.uid)
+        throw new Error('This tab contains work for another account. Return to that account or open a fresh tab.');
+      this.sessionOwner = lease.uid; this.sessionHeld = false;
+      return lease;
+    } catch (error) { if (lease) this.verified.release(lease); if (this.sessionOwner) this.holdSession('VERIFICATION_FAILED'); throw error; }
+  }
+  async beginSession() {
+    if (this.sessionHeld) throw new Error('Account changed. Recheck online access before continuing.');
+    if (!this.verified) throw new Error('Sign in from Account & sync to use online study data.');
+    let lease;
+    try { lease = await this.verified.begin(); }
+    catch (error) { if (this.sessionOwner) this.holdSession('VERIFICATION_FAILED'); throw error; }
+    if (this.sessionOwner && this.sessionOwner !== lease.uid) {
+      this.verified.release(lease); this.holdSession('ACCOUNT_CHANGED');
+      throw new Error('Account changed. Existing work remains in this tab.');
+    }
+    this.sessionOwner = lease.uid;
+    return lease;
+  }
+  async request(table, options, suppliedLease) {
+    const lease = suppliedLease || await this.beginSession();
+    const mutation = options?.method && !['GET', 'HEAD'].includes(options.method);
+    if (mutation) options = { ...options, prefer: options.prefer || 'return=representation' };
+    const operationId = mutation ? crypto.randomUUID() : null;
+    if (mutation) this.pendingWrites.set(operationId, {
+      operationId, uid: lease.uid, table, options: structuredClone(options), status: 'pending'
+    });
+    if (mutation) this.notifyPending();
+    try {
+      const result = await this.verified.request(lease, table, options);
+      if (mutation && (!Array.isArray(result.data) ||
+          (options.method !== 'DELETE' && result.data.length === 0))) {
+        const error = new Error('The changed record was not returned. The original edit is retained for review.');
+        error.code = 'TECHNICAL_WRITE_UNCONFIRMED'; error.uncertain = true;
+        throw error;
+      }
+      if (mutation) { this.pendingWrites.delete(operationId); this.notifyPending(); }
+      return result;
+    } catch (error) {
+      if (mutation) { this.pendingWrites.get(operationId).status = error.uncertain ? 'unconfirmed' : 'rejected'; this.notifyPending(); }
+      if ([401,403].includes(error.status) || /^TECHNICAL_(?:SIGN_IN_REQUIRED|SESSION_|VERIFICATION_FAILED|READ_UNAVAILABLE)/.test(error.code || ''))
+        this.holdSession('ACCESS_REJECTED');
+      throw error;
+    } finally { if (!suppliedLease) this.verified.release(lease); }
+  }
+
+  async query(table, { select = '*', filters = [], order, limit, single = false, lease } = {}) {
     if (isOfflineEdition) {
       // The separate edition never reads legacy shared-user tables. Word
       // packs are explicit downloads, and practice history stays device-only.
@@ -43,46 +125,36 @@ class SupabaseClient {
       }
       throw new Error(`${table} is not included in downloaded offline vocabulary packs.`);
     }
-    let url = `${this.url}/rest/v1/${table}?select=${encodeURIComponent(select)}`;
-    for (const f of filters) {
-      url += `&${f}`;
-    }
-    if (order) url += `&order=${order}`;
-    if (limit) url += `&limit=${limit}`;
-
-    const res = await fetch(url, { headers: this.headers });
-    if (!res.ok) throw new Error(`Supabase error: ${res.status}`);
-    const data = await res.json();
+    let query = `select=${encodeURIComponent(select)}`;
+    for (const f of filters) query += `&${f}`;
+    if (order) query += `&order=${order}`;
+    if (limit) query += `&limit=${limit}`;
+    const { data } = await this.request(table, { query }, lease);
     return single ? data[0] || null : data;
   }
 
-  async insert(table, row) {
+  async insert(table, row, lease) {
     if (isOfflineEdition) {
       if (table === 'burmese_app_progress_events') return logLocalProgress(row);
       throw new Error('Offline edition cannot write to shared Supabase tables.');
     }
-    const res = await fetch(`${this.url}/rest/v1/${table}`, {
-      method: 'POST',
-      headers: this.headers,
-      body: JSON.stringify(row)
-    });
-    if (!res.ok) throw new Error(`Insert error: ${res.status}`);
-    return res.json();
+    const { data } = await this.request(table, {
+      method: 'POST', body: row, prefer: 'return=representation'
+    }, lease);
+    return data;
   }
 
-  async update(table, id, updates) {
+  async update(table, id, updates, lease) {
     if (isOfflineEdition) {
       if (table === 'burmese_app_user_state' && String(id).startsWith('device:'))
         return [await updateLocalUserState(Number(String(id).slice(7)), updates)];
       throw new Error('Offline edition cannot update shared Supabase tables.');
     }
-    const res = await fetch(`${this.url}/rest/v1/${table}?id=eq.${id}`, {
-      method: 'PATCH',
-      headers: this.headers,
-      body: JSON.stringify(updates)
-    });
-    if (!res.ok) throw new Error(`Update error: ${res.status}`);
-    return res.json();
+    const { data } = await this.request(table, {
+      method: 'PATCH', query: `id=eq.${encodeURIComponent(id)}`, body: updates,
+      prefer: 'return=representation'
+    }, lease);
+    return data;
   }
 
   async testConnection() {
@@ -151,15 +223,11 @@ class SupabaseClient {
 
   // Rate a word↔sentence link (0-3 stars)
   async rateSentenceLink(wordId, sentenceId, rating) {
-    const res = await fetch(
-      `${this.url}/rest/v1/burmese_app_word_sentences?word_id=eq.${wordId}&sentence_id=eq.${sentenceId}`,
-      {
-        method: 'PATCH',
-        headers: this.headers,
-        body: JSON.stringify({ rating })
-      }
-    );
-    if (!res.ok) throw new Error(`Rate error: ${res.status}`);
+    if (isOfflineEdition) throw new Error('Offline edition cannot write to shared Supabase tables.');
+    await this.request('burmese_app_word_sentences', {
+      method: 'PATCH', query: `word_id=eq.${encodeURIComponent(wordId)}&sentence_id=eq.${encodeURIComponent(sentenceId)}`,
+      body: { rating }
+    });
   }
 
   // Batch: get sentence counts for multiple word IDs
@@ -194,11 +262,10 @@ class SupabaseClient {
 
   // Unlink a word from a sentence
   async unlinkWordSentence(wordId, sentenceId) {
-    const res = await fetch(
-      `${this.url}/rest/v1/burmese_app_word_sentences?word_id=eq.${wordId}&sentence_id=eq.${sentenceId}`,
-      { method: 'DELETE', headers: this.headers }
-    );
-    if (!res.ok) throw new Error(`Delete error: ${res.status}`);
+    if (isOfflineEdition) throw new Error('Offline edition cannot write to shared Supabase tables.');
+    await this.request('burmese_app_word_sentences', {
+      method: 'DELETE', query: `word_id=eq.${encodeURIComponent(wordId)}&sentence_id=eq.${encodeURIComponent(sentenceId)}`
+    });
   }
 
   async getUserState() {
@@ -206,21 +273,75 @@ class SupabaseClient {
     return this.query('burmese_app_user_state', { order: 'next_review_at' });
   }
 
-  async logProgress(event) {
+  async logProgress(event, lease) {
     return this.insert('burmese_app_progress_events', {
       event_type: event.type,
       word_id: event.wordId,
       word_type: event.wordType || 'word',
       result: event.result,
       metadata: event.metadata || {}
+    }, lease);
+  }
+
+  async withSession(action) {
+    if (isOfflineEdition) return action(null);
+    const lease = await this.beginSession();
+    try { const value = await action(lease); await this.verified.assert(lease); return value; }
+    finally { this.verified.release(lease); }
+  }
+
+  async recordRating(wordId, rating, event) {
+    return this.recordOperation(`rating:${wordId}`, { wordId, rating, event }, async (lease, completed) => {
+      await this.logProgress(event, lease);
+      completed('progress-event');
+      const result = await this.upsertUserState(wordId, rating, lease);
+      completed('user-state');
+      return result;
     });
   }
 
-  async upsertUserState(wordId, rating) {
+  async recordSrsReview(stateId, updates, event) {
+    return this.recordOperation(`srs:${stateId ?? event.wordId}`, { stateId, updates, event }, async (lease, completed) => {
+      if (stateId !== null) {
+        await this.update('burmese_app_user_state', stateId, updates, lease);
+        completed('user-state');
+      }
+      const result = await this.logProgress(event, lease);
+      completed('progress-event');
+      return result;
+    });
+  }
+
+  async recordOperation(target, input, action) {
+    if (isOfflineEdition) return action(null, () => {});
+    const original = structuredClone(input);
+    const lease = await this.beginSession();
+    let operation;
+    try {
+      if ([...this.pendingWrites.values()].some(item => item.kind === 'logical' && item.uid === lease.uid && item.target === target))
+        throw new Error('An earlier result for this item is awaiting confirmation. Review it before trying again.');
+      const operationId = crypto.randomUUID();
+      operation = { kind: 'logical', operationId, uid: lease.uid, target, input: original, completed: [], status: 'pending' };
+      this.pendingWrites.set(operationId, operation); this.notifyPending();
+      const value = await action(lease, step => operation.completed.push(step));
+      await this.verified.assert(lease);
+      this.pendingWrites.delete(operationId); this.notifyPending();
+      return value;
+    } catch (error) {
+      if (operation) { operation.status = 'unconfirmed'; this.notifyPending(); }
+      if (/^TECHNICAL_(?:SIGN_IN_REQUIRED|SESSION_|VERIFICATION_FAILED)/.test(error.code || ''))
+        this.holdSession('ACCESS_REJECTED');
+      throw error;
+    } finally { this.verified.release(lease); }
+  }
+
+  async upsertUserState(wordId, rating, suppliedLease) {
     if (isOfflineEdition) return [await saveLocalUserRating(wordId, rating)];
+    const lease = suppliedLease || await this.beginSession();
+    try {
     const existing = await this.query('burmese_app_user_state', {
       filters: [`word_id=eq.${wordId}`],
-      single: true
+      single: true, lease
     });
 
     const isStrong = rating === 6; // ✍ Write — knew it and can write it
@@ -234,18 +355,18 @@ class SupabaseClient {
       const mastery = Math.min(5, Math.max(0, (existing.mastery_level || 0) + delta));
       const nextReview = new Date(Date.now() + intervals[mastery] * 3600000).toISOString();
 
-      return this.update('burmese_app_user_state', existing.id, {
+      return await this.update('burmese_app_user_state', existing.id, {
         correct_count: (existing.correct_count || 0) + (isCorrect ? 1 : 0),
         incorrect_count: (existing.incorrect_count || 0) + (isCorrect ? 0 : 1),
         streak,
         mastery_level: mastery,
         next_review_at: nextReview,
         last_practiced_at: now
-      });
+      }, lease);
     } else {
       const mastery = isStrong ? 2 : (isCorrect ? 1 : 0);
       const nextReview = new Date(Date.now() + intervals[mastery] * 3600000).toISOString();
-      return this.insert('burmese_app_user_state', {
+      return await this.insert('burmese_app_user_state', {
         word_id: wordId,
         word_type: 'word',
         correct_count: isCorrect ? 1 : 0,
@@ -254,8 +375,9 @@ class SupabaseClient {
         mastery_level: mastery,
         next_review_at: nextReview,
         last_practiced_at: now
-      });
+      }, lease);
     }
+    } finally { if (!suppliedLease) this.verified.release(lease); }
   }
 
   async getWordCounts() {

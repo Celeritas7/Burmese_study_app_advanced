@@ -16,6 +16,7 @@ import { SongsPage } from './songs.js';
 import { SongReviewCloudSync } from './song-review-sync.js';
 import { NavigationState, PRIMARY_TABS } from './navigation.js';
 import { registerAppWorker } from './offline.js';
+import { createSessionPresentation } from './session-presentation.mjs';
 import { isOfflineEdition } from './edition.js';
 
 class BurmeseStudyApp {
@@ -36,6 +37,13 @@ class BurmeseStudyApp {
         <div><strong>📥 Burmese Study Offline</strong><span>Study/SRS ratings stay on this device.</span></div>
         <button type="button" id="offline-edition-packs">Download words</button>
       </div>` : ''}
+      <style>body[data-technical-held="true"] .modal-overlay { visibility:hidden!important; pointer-events:none!important }</style>
+      <section id="online-session-hold" hidden role="status" style="padding:24px">
+        <p>Online access needs a session check. Local work is retained in this tab.</p>
+        <button id="recheck-online">Recheck access</button> <button id="manage-online-account">Account &amp; sync</button>
+      </section>
+      <p id="online-pending-status" hidden role="status" style="padding:12px">Online changes are awaiting confirmation. Their original edits remain in this tab; check saved progress before trying again.</p>
+      <div class="tab-content" id="held-session-settings" hidden></div>
       <div class="tab-content" id="tab-content"></div>
       <nav class="tab-bar" id="tab-bar" aria-label="Main navigation">
         <button type="button" class="tab-btn active" data-tab="home" aria-current="page"><span class="tab-icon" aria-hidden="true">🏠</span><span class="tab-label">Home</span></button>
@@ -46,6 +54,18 @@ class BurmeseStudyApp {
       </nav>
     `;
     this.contentEl = document.getElementById('tab-content');
+    this.holdEl = document.getElementById('online-session-hold');
+    this.heldSettingsEl = document.getElementById('held-session-settings');
+    this.sessionPresentation = createSessionPresentation({ content: this.contentEl,
+      hold: this.holdEl, settings: this.heldSettingsEl, body: document.body });
+    document.getElementById('manage-online-account').onclick = () => this.showSettings();
+    document.getElementById('recheck-online').onclick = async () => {
+      try {
+        this.songReviewSync?.technicalSession?.resume();
+        const lease = await db.resumeSession(); db.verified.release(lease);
+        await db.testConnection(); this.renderTab();
+      } catch (error) { this.holdEl.querySelector('p').textContent = error.message; }
+    };
     this.tabs.study = new StudyTab(this);
     this.tabs.home = new HomeTab(this);
     this.tabs.srs = new SRSTab(this);
@@ -64,8 +84,19 @@ class BurmeseStudyApp {
       btn.addEventListener('click', () => this.switchTab(btn.dataset.tab));
     });
     document.getElementById('offline-edition-packs')?.addEventListener('click', () => this.showSettings());
+    if (this.songReviewSync && navigator.onLine !== false) {
+      await this.songReviewSync.initialize().catch(() => {});
+    }
+    if (!isOfflineEdition) {
+      db.subscribePending(count => { document.getElementById('online-pending-status').hidden = count === 0; });
+      db.subscribeSession(() => {
+        // Remove visible server-derived data while keeping the exact tab objects,
+        // drawings, notes and pending operations in memory for their owner.
+        if (this.contentEl) this.renderTab();
+      });
+    }
     await db.testConnection();
-    // Speak progress follows you across devices: rebuild said/miss (step 1) and ladder counts (steps 2–4, correct only) from the answer log (single user, anon key, so every row is mine).
+    // Preserve legacy row identity: verified Technical Auth gates the existing query; no ownership migration.
     if (db.connected) db.query('speak_log', { select: 'pack,item,step,ok,created_at', filters: ['or=(step.eq.1,and(step.in.(2,3,4),ok.is.true))'], order: 'created_at' })
       .then(rows => this.tabs.speak.hydrate(rows)).catch(() => {});
     await this.tabs.study.init();
@@ -104,6 +135,12 @@ class BurmeseStudyApp {
   }
 
   renderTab() {
+    const held = !isOfflineEdition && db.sessionHeld;
+    this.sessionPresentation.set(held, this.navigation.page === 'settings');
+    if (held) {
+      if (this.navigation.page === 'settings') this.tabs.settings.render(this.heldSettingsEl);
+      return;
+    }
     // A comfortable reading width on tablets, without widening unrelated pages.
     const appEl = document.getElementById('app');
     if (this.navigation.page !== 'writing' && appEl?.classList.contains('writing-layout'))

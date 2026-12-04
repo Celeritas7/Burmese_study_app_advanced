@@ -6,7 +6,7 @@ import { SONG_REVIEW_ACCOUNT_KEY, SONG_REVIEW_STORAGE_KEY, addMissedSongWords,
 import { SONG_REVIEW_TABLE, syncSongReviewData, toCloudRecord } from '../js/song-review-sync.js';
 
 const memoryStorage = () => {
-  const data = new Map();
+  const data = new Map([[SONG_REVIEW_ACCOUNT_KEY, 'user-a']]);
   return { getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, String(v)) };
 };
 
@@ -119,7 +119,7 @@ test('a changed account does not write its cloud response into local data', asyn
 
 test('different Google accounts have isolated offline song queues', () => {
   const storage = memoryStorage();
-  addMissedSongWords(storage, [{ wordId: 5 }], 'song-a'); // Guest records claimed by A.
+  addMissedSongWords(storage, [{ wordId: 5 }], 'song-a'); // Existing, explicitly owned queue.
   assert.equal(switchSongReviewAccount(storage, 'user-a'), true);
   assert.equal(switchSongReviewAccount(storage, 'user-b'), true);
   assert.equal(readSongReviewQueue(storage).length, 0);
@@ -128,4 +128,19 @@ test('different Google accounts have isolated offline song queues', () => {
   assert.deepEqual(readSongReviewQueue(storage).map(r => r.wordId), ['5']);
   assert.equal(switchSongReviewAccount(storage, 'user-b'), true);
   assert.deepEqual(readSongReviewQueue(storage).map(r => r.wordId), ['9']);
+});
+
+
+test('unowned legacy queue remains byte-for-byte intact and never uploads', async () => {
+  const storage = memoryStorage();
+  storage.setItem(SONG_REVIEW_ACCOUNT_KEY, '');
+  const legacy = JSON.stringify([record(7, '2026-11-11T11:00:00Z')]);
+  storage.setItem(SONG_REVIEW_STORAGE_KEY, legacy);
+  assert.equal(switchSongReviewAccount(storage, 'user-a'), false);
+  assert.equal(storage.getItem(SONG_REVIEW_ACCOUNT_KEY), '');
+  assert.equal(storage.getItem(SONG_REVIEW_STORAGE_KEY), legacy);
+  const cloud = fakeCloud();
+  await assert.rejects(syncSongReviewData(cloud, storage, 'user-a'), /owner is unconfirmed/);
+  assert.deepEqual(cloud.calls, []);
+  assert.equal(storage.getItem(SONG_REVIEW_STORAGE_KEY), legacy);
 });

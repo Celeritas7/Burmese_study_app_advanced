@@ -85,38 +85,13 @@ export class MoreTab {
         <div style="font-size:13px; color:var(--text-muted); margin-bottom:4px;">URL</div>
         <div style="font-size:12px; color:var(--text); word-break:break-all;">${db.url}</div>
       </div>
-      <div class="input-label">Anon Key</div>
-      <input class="input-field mb-12" type="password" placeholder="Paste your anon key..." id="sb-key-input" value="${db.key}">
-      <button class="btn-primary" id="sb-connect-btn" style="background:var(--green);">Test & Save Connection</button>
-      <div id="sb-status" style="text-align:center; margin-top:10px; font-size:13px;"></div>
+      <p>Online study data uses your signed-in account. Open Account &amp; sync to sign in or recheck access.</p>
+      <button class="btn-primary" id="sb-account-btn" style="background:var(--green);">Account &amp; sync</button>
+
     `, { borderColor: db.connected ? 'var(--green)' : 'var(--pink)' });
 
-    if (box) {
-      box.querySelector('#sb-connect-btn').addEventListener('click', async () => {
-        const key = box.querySelector('#sb-key-input').value.trim();
-        const status = box.querySelector('#sb-status');
-        if (!key) {
-          status.style.color = 'var(--pink)';
-          status.textContent = 'Please enter a key';
-          return;
-        }
-        status.style.color = 'var(--yellow)';
-        status.textContent = 'Testing connection...';
-
-        db.setKey(key);
-        const ok = await db.testConnection();
-        if (ok) {
-          status.style.color = 'var(--green)';
-          status.textContent = '✓ Connected successfully!';
-          setTimeout(() => {
-            Modal.close();
-            this.render(this.app.contentEl);
-          }, 1000);
-        } else {
-          status.style.color = 'var(--pink)';
-          status.textContent = '✕ Connection failed. Check your key.';
-        }
-      });
-    }
+    box?.querySelector('#sb-account-btn').addEventListener('click', () => {
+      Modal.close(); this.app.showSettings();
+    });
   }
 }

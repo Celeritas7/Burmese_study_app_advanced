@@ -120,6 +120,16 @@ test('UI-6 app shell includes all locally imported modules and real assets', () 
     const file = new URL(`../${path.replace(/^\.\/$/, 'index.html')}`, import.meta.url);
     assert.equal(existsSync(file), true, `${path} must exist for an offline-ready shell`);
   }
+  // Validate the real import graph, including newly added .mjs adapters.
+  for (const asset of self.requiredAssets.filter(name => /\.m?js$/.test(name))) {
+    if (asset.startsWith('https:')) continue;
+    for (const match of source(asset).matchAll(/(?:from\s*|import\s*\()(['"])(\.[^'"]+)\1/g)) {
+      const dependency = new URL(match[2], SCOPE + asset);
+      dependency.search = '';
+      const relative = dependency.href.slice(SCOPE.length);
+      assert.ok(self.requiredAssets.includes(relative), `${asset} imports uncached ${relative}`);
+    }
+  }
   for (const needed of ['js/offline.js', 'js/data/course.js', 'audio/speak/clips.json',
     'audio/app/clips.json', 'https://celeritas7.github.io/language-utils/burmese.js?v=8',
     'https://celeritas7.github.io/language-utils/burmese.js?v=9']) {
@@ -188,7 +198,7 @@ test('UI-6 refuses an incomplete shell update, preserving the previously cached 
 
 test('UI-6 cached versioned JS imports work offline, but Supabase REST is never cached', async () => {
   const { listeners, caches, sandbox } = createWorker();
-  const cache = await caches.open('burmese-study-v21');
+  const cache = await caches.open('burmese-study-v22');
   const response = { ok: true, source: 'cached-js' };
   await cache.put(`${SCOPE}js/app.js`, response);
   sandbox.fetch = async () => { throw new Error('offline'); };
@@ -202,5 +212,5 @@ test('UI-6 cached versioned JS imports work offline, but Supabase REST is never 
     respondWith() { handled = true; }, waitUntil() {} });
   assert.equal(handled, false);
   assert.match(source('js/settings.js'), /Lessons may still (?:need|require) internet/);
-  assert.match(source('sw.js'), /burmese-study-v21/);
+  assert.match(source('sw.js'), /burmese-study-v22/);
 });

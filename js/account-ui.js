@@ -1,5 +1,4 @@
-// Phase UI-2: presentation only. Google Auth is used for the private song-review queue,
-// not for the legacy Study/SRS, Speak, or Course progress tables.
+// Account presentation: existing song-review synchronization plus verified online reads/writes.
 export const escapeAccountText = value => String(value || '').replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
@@ -23,13 +22,13 @@ export function renderAccountMarkup(state, { pending = false, error = '' } = {})
       <div class="settings-account-identity">
         <div class="settings-account-name">${state.signedIn ? 'Google account connected' : 'Not signed in'}</div>
         ${state.signedIn ? `<div class="settings-account-email">${escapeAccountText(state.email || 'Google account')}</div>`
-          : '<div class="settings-account-email">Studying without an account is supported.</div>'}
+          : '<div class="settings-account-email">Offline study remains available in the separate offline edition.</div>'}
       </div>
     </div>
     <div class="settings-account-sync" data-tone="${status.tone}">
       <span aria-hidden="true">☁</span><span aria-live="polite">${status.label}</span>
     </div>
-    <div class="settings-account-explain">Google sign-in is optional and syncs <strong>Song &amp; Chants reviews only</strong> across devices. Regular Study/SRS, Speak and Course progress are not linked to this account.</div>
+    <div class="settings-account-explain">Sign in to access online study data. Account-owned synchronization still covers <strong>Song &amp; Chants reviews only</strong>. Regular Study/SRS, Speak and Course progress are not linked to this account; existing record ownership is preserved.</div>
     ${state.signedIn ? `
       ${lastSynced ? `<div class="settings-account-last">Last song-review sync: ${escapeAccountText(lastSynced)}</div>` : ''}
       <div class="settings-account-actions">
